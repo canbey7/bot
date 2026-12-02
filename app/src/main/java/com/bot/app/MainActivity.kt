@@ -31,6 +31,9 @@ class MainActivity : Activity() {
                 )
             )
         }
+        add("Erişilebilirlik ayarlarını aç") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
         add("Katmanı aç") {
             if (Settings.canDrawOverlays(this)) {
                 startService(Intent(this, OverlayService::class.java))
