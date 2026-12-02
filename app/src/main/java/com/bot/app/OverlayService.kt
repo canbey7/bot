@@ -69,8 +69,8 @@ class OverlayService : Service() {
     private var lastUi = 0L
 
     // ---- 5. adim ayarlari (ms) ----
-    private val waitMin = 2500L
-    private val waitMax = 4500L
+    @Volatile private var waitMin = 2500L
+    @Volatile private var waitMax = 5500L
     private val timeoutMs = 40000L
     private val afterPullMs = 3000L
     private val baseDelayMs = 1500L
@@ -135,8 +135,8 @@ class OverlayService : Service() {
             }
             if (now - waitStart > timeoutMs) {
                 detecting = false
-                status.text = "Zaman aşımı, yeniden atılıyor"
-                handler.postDelayed({ throwLine() }, rnd(800L, 1400L))
+                status.text = "Zaman aşımı, yem takılıp yeniden atılıyor"
+                handler.postDelayed({ castCycle() }, rnd(800L, 1400L))
                 return
             }
             handler.postDelayed(this, 50L)
@@ -150,6 +150,10 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WindowManager::class.java)
+        val sp = getSharedPreferences("bot", MODE_PRIVATE)
+        waitMin = sp.getLong("wmin", 2500L).coerceIn(1000L, 5500L)
+        waitMax = sp.getLong("wmax", 5500L).coerceIn(1000L, 5500L)
+        if (waitMin > waitMax) waitMin = waitMax
         scanBox = addScanBox()
         m1 = addMarker("1", Color.parseColor("#EEEDFE"), Color.parseColor("#534AB7"), 200, 900)
         m2 = addMarker("2", Color.parseColor("#FAECE7"), Color.parseColor("#993C1D"), 500, 900)
@@ -498,6 +502,15 @@ class OverlayService : Service() {
         lockBtn.text = if (on) "Kilidi aç" else "Kilitle"
     }
 
+    private fun sec(ms: Long): String {
+        return "%.1f".format(ms / 1000.0)
+    }
+
+    private fun saveWait() {
+        val sp = getSharedPreferences("bot", MODE_PRIVATE)
+        sp.edit().putLong("wmin", waitMin).putLong("wmax", waitMax).apply()
+    }
+
     private fun barButton(t: String): TextView {
         val b = TextView(this)
         b.text = t
@@ -556,6 +569,44 @@ class OverlayService : Service() {
             thrText.text = "Eşik " + threshold
         }
 
+        val row3 = LinearLayout(this)
+        row3.orientation = LinearLayout.HORIZONTAL
+        row3.gravity = Gravity.CENTER_VERTICAL
+
+        val waitLbl = barButton("Bekle")
+        val minLbl = barButton("Min")
+        val minMinus = barButton("−")
+        val minTxt = barButton(sec(waitMin))
+        val minPlus = barButton("+")
+        val maxLbl = barButton("Maks")
+        val maxMinus = barButton("−")
+        val maxTxt = barButton(sec(waitMax))
+        val maxPlus = barButton("+")
+        for (tv in listOf(waitLbl, minLbl, minMinus, minTxt, minPlus, maxLbl, maxMinus, maxTxt, maxPlus)) {
+            tv.setPadding(dp(5), dp(6), dp(5), dp(6))
+        }
+
+        minMinus.setOnClickListener {
+            waitMin = maxOf(1000L, waitMin - 500L)
+            minTxt.text = sec(waitMin)
+            saveWait()
+        }
+        minPlus.setOnClickListener {
+            waitMin = minOf(waitMax, waitMin + 500L)
+            minTxt.text = sec(waitMin)
+            saveWait()
+        }
+        maxMinus.setOnClickListener {
+            waitMax = maxOf(waitMin, waitMax - 500L)
+            maxTxt.text = sec(waitMax)
+            saveWait()
+        }
+        maxPlus.setOnClickListener {
+            waitMax = minOf(5500L, waitMax + 500L)
+            maxTxt.text = sec(waitMax)
+            saveWait()
+        }
+
         row1.addView(grip)
         row1.addView(lockBtn)
         row1.addView(startBtn)
@@ -567,8 +618,19 @@ class OverlayService : Service() {
         row2.addView(plus)
         row2.addView(status)
 
+        row3.addView(waitLbl)
+        row3.addView(minLbl)
+        row3.addView(minMinus)
+        row3.addView(minTxt)
+        row3.addView(minPlus)
+        row3.addView(maxLbl)
+        row3.addView(maxMinus)
+        row3.addView(maxTxt)
+        row3.addView(maxPlus)
+
         bar.addView(row1)
         bar.addView(row2)
+        bar.addView(row3)
 
         val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 100, 120)
         makeDraggable(grip, bar, p)
