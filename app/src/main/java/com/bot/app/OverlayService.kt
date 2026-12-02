@@ -5,7 +5,9 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -14,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.random.Random
 
 class OverlayService : Service() {
 
@@ -21,6 +24,34 @@ class OverlayService : Service() {
     private val views = ArrayList<View>()
     private val lockable = ArrayList<Pair<View, WindowManager.LayoutParams>>()
     private lateinit var lockBtn: TextView
+    private lateinit var startBtn: TextView
+    private lateinit var m1: View
+    private lateinit var m2: View
+
+    private var locked = false
+    private var running = false
+    private var step = 0
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val loop = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val svc = BotAccessibilityService.instance
+            if (svc == null) {
+                stopBot()
+                Toast.makeText(this@OverlayService, "Erişilebilirlik kapalı", Toast.LENGTH_SHORT).show()
+                return
+            }
+            var next = 1000L
+            when (step) {
+                0 -> { tapAt(m1); next = 1000L }
+                1 -> { tapAt(m2); next = 8000L }
+                2 -> { tapAt(m2); next = 3000L }
+            }
+            step = (step + 1) % 3
+            handler.postDelayed(this, next)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -28,12 +59,14 @@ class OverlayService : Service() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         addScanBox()
-        addMarker("1", Color.parseColor("#EEEDFE"), Color.parseColor("#534AB7"), 200, 900)
-        addMarker("2", Color.parseColor("#FAECE7"), Color.parseColor("#993C1D"), 500, 900)
+        m1 = addMarker("1", Color.parseColor("#EEEDFE"), Color.parseColor("#534AB7"), 200, 900)
+        m2 = addMarker("2", Color.parseColor("#FAECE7"), Color.parseColor("#993C1D"), 500, 900)
         addBar()
     }
 
     override fun onDestroy() {
+        running = false
+        handler.removeCallbacksAndMessages(null)
         for (v in views) {
             try { wm.removeView(v) } catch (e: Exception) { }
         }
@@ -42,6 +75,32 @@ class OverlayService : Service() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun tapAt(v: View) {
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        val x = loc[0] + v.width / 2f + Random.nextInt(-5, 6)
+        val y = loc[1] + v.height / 2f + Random.nextInt(-5, 6)
+        BotAccessibilityService.instance?.tap(x, y)
+    }
+
+    private fun startBot() {
+        if (BotAccessibilityService.instance == null) {
+            Toast.makeText(this, "Önce erişilebilirliği aç", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!locked) setLocked(true)
+        running = true
+        step = 0
+        startBtn.text = "Durdur"
+        handler.post(loop)
+    }
+
+    private fun stopBot() {
+        running = false
+        handler.removeCallbacksAndMessages(null)
+        startBtn.text = "Başlat"
+    }
 
     private fun params(w: Int, h: Int, x: Int, y: Int): WindowManager.LayoutParams {
         val p = WindowManager.LayoutParams(
@@ -77,7 +136,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun addMarker(label: String, fill: Int, stroke: Int, x: Int, y: Int) {
+    private fun addMarker(label: String, fill: Int, stroke: Int, x: Int, y: Int): View {
         val size = dp(44)
         val tv = TextView(this)
         tv.text = label
@@ -94,6 +153,7 @@ class OverlayService : Service() {
         wm.addView(tv, p)
         views.add(tv)
         lockable.add(Pair(tv, p))
+        return tv
     }
 
     private fun addScanBox() {
@@ -136,6 +196,7 @@ class OverlayService : Service() {
     }
 
     private fun setLocked(on: Boolean) {
+        locked = on
         for ((v, p) in lockable) {
             p.flags = if (on) {
                 p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -165,22 +226,21 @@ class OverlayService : Service() {
 
         val grip = barButton("≡")
         lockBtn = barButton("Kilitle")
-        val start = barButton("Başlat")
+        startBtn = barButton("Başlat")
         val close = barButton("Kapat")
 
-        var locked = false
         lockBtn.setOnClickListener {
-            locked = !locked
-            setLocked(locked)
+            if (running) stopBot()
+            setLocked(!locked)
         }
-        start.setOnClickListener {
-            Toast.makeText(this, "Başlat 3. adımda bağlanacak", Toast.LENGTH_SHORT).show()
+        startBtn.setOnClickListener {
+            if (running) stopBot() else startBot()
         }
         close.setOnClickListener { stopSelf() }
 
         bar.addView(grip)
         bar.addView(lockBtn)
-        bar.addView(start)
+        bar.addView(startBtn)
         bar.addView(close)
 
         val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 100, 120)
