@@ -94,8 +94,78 @@ class OverlayService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? {
+        return null
+    }
 
     override fun onCreate() {
         super.onCreate()
-        wm = getSystemService(WINDOW_
+        wm = getSystemService(WindowManager::class.java)
+        scanBox = addScanBox()
+        m1 = addMarker("1", Color.parseColor("#EEEDFE"), Color.parseColor("#534AB7"), 200, 900)
+        m2 = addMarker("2", Color.parseColor("#FAECE7"), Color.parseColor("#993C1D"), 500, 900)
+        addBar()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (projection == null && intent != null) {
+            startAsForeground()
+            val code = intent.getIntExtra("code", 0)
+            val data = intent.getParcelableExtra<Intent>("data")
+            if (data != null) {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                val mp = mpm.getMediaProjection(code, data)
+                mp.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (!closing) {
+                            handler.post { stopSelf() }
+                        }
+                    }
+                }, handler)
+                projection = mp
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startAsForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel("bot", "Bot", NotificationManager.IMPORTANCE_LOW)
+        )
+        val n = Notification.Builder(this, "bot")
+            .setContentTitle("Bot çalışıyor")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1, n)
+        }
+    }
+
+    override fun onDestroy() {
+        closing = true
+        running = false
+        detecting = false
+        handler.removeCallbacksAndMessages(null)
+        try { vd?.release() } catch (e: Exception) { }
+        try { reader?.close() } catch (e: Exception) { }
+        try { projection?.stop() } catch (e: Exception) { }
+        thread?.quitSafely()
+        for (v in views) {
+            try { wm.removeView(v) } catch (e: Exception) { }
+        }
+        views.clear()
+        super.onDestroy()
+    }
+
+    private fun dp(v: Int): Int {
+        return (v * resources.displayMetrics.density).toInt()
+    }
+
+    // ---------- Yakalama ve algılama ----------
+
+    private fun ensureCapture(): Boolean {
+        val mp = projection ?: return false
+        val dm = DisplayMetrics()
