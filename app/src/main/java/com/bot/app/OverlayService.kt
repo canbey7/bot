@@ -135,8 +135,8 @@ class OverlayService : Service() {
             }
             if (now - waitStart > timeoutMs) {
                 detecting = false
-                status.text = "Zaman aşımı, yem takılıp yeniden atılıyor"
-                handler.postDelayed({ castCycle() }, rnd(800L, 1400L))
+                status.text = "Zaman aşımı, yeniden atılıyor"
+                handler.postDelayed({ throwLine() }, rnd(800L, 1400L))
                 return
             }
             handler.postDelayed(this, 50L)
