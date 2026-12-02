@@ -48,7 +48,6 @@ class OverlayService : Service() {
 
     private var locked = false
     private var running = false
-    private var step = 0
     private var closing = false
     private val handler = Handler(Looper.getMainLooper())
 
@@ -69,28 +68,78 @@ class OverlayService : Service() {
     private var rb = 0
     private var lastUi = 0L
 
-    private val loop = object : Runnable {
+    // ---- 5. adim ayarlari (ms) ----
+    private val waitMin = 2500L
+    private val waitMax = 4500L
+    private val timeoutMs = 40000L
+    private val afterPullMs = 3000L
+    private val baseDelayMs = 1500L
+    private val needFrames = 2
+    private val maxCasts = 0   // 0 = sinirsiz
+
+    @Volatile private var hitFrames = 0
+    @Volatile private var bubbleAt = 0L
+    private var waitStart = 0L
+    private var casts = 0
+
+    private fun rnd(a: Long, b: Long): Long {
+        return Random.nextLong(a, b + 1)
+    }
+
+    private fun castCycle() {
+        if (!running) return
+        if (BotAccessibilityService.instance == null) {
+            stopBot()
+            Toast.makeText(this, "Erişilebilirlik kapalı", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (maxCasts > 0 && casts >= maxCasts) {
+            stopBot()
+            status.text = "Bitti: " + casts + " atış"
+            return
+        }
+        tapAt(m1)
+        handler.postDelayed({ throwLine() }, rnd(800L, 1400L))
+    }
+
+    private fun throwLine() {
+        if (!running) return
+        tapAt(m2)
+        baseline = null
+        bubbleAt = 0L
+        hitFrames = 0
+        waitStart = SystemClock.uptimeMillis()
+        baseAt = waitStart + baseDelayMs
+        detecting = true
+        handler.postDelayed(poll, 100L)
+    }
+
+    private fun pullLine() {
+        if (!running) return
+        tapAt(m2)
+        casts++
+        handler.postDelayed({ castCycle() }, afterPullMs + rnd(0L, 800L))
+    }
+
+    private val poll = object : Runnable {
         override fun run() {
             if (!running) return
-            val svc = BotAccessibilityService.instance
-            if (svc == null) {
-                stopBot()
-                Toast.makeText(this@OverlayService, "Erişilebilirlik kapalı", Toast.LENGTH_SHORT).show()
+            val now = SystemClock.uptimeMillis()
+            val b = bubbleAt
+            if (b != 0L) {
+                detecting = false
+                val wait = rnd(waitMin, waitMax)
+                val delay = maxOf(0L, b + wait - now)
+                handler.postDelayed({ pullLine() }, delay)
                 return
             }
-            var next = 1000L
-            if (step == 0) {
-                tapAt(m1)
-                next = 1000L
-            } else if (step == 1) {
-                tapAt(m2)
-                next = 8000L
-            } else {
-                tapAt(m2)
-                next = 3000L
+            if (now - waitStart > timeoutMs) {
+                detecting = false
+                status.text = "Zaman aşımı, yeniden atılıyor"
+                handler.postDelayed({ throwLine() }, rnd(800L, 1400L))
+                return
             }
-            step = (step + 1) % 3
-            handler.postDelayed(this, next)
+            handler.postDelayed(this, 50L)
         }
     }
 
@@ -191,14 +240,14 @@ class OverlayService : Service() {
         return true
     }
 
-    private fun startTest() {
+    private fun prepareRegion(): Boolean {
         if (projection == null) {
             status.text = "Ekran kaydı yok"
-            return
+            return false
         }
         if (!ensureCapture()) {
             status.text = "Ekran yönü değişti, katmanı kapatıp aç"
-            return
+            return false
         }
         if (!locked) setLocked(true)
         val loc = IntArray(2)
@@ -211,8 +260,14 @@ class OverlayService : Service() {
         val bh = rb - rt
         if (bw <= 4 || bh <= 4) {
             status.text = "Kutu ekran dışında"
-            return
+            return false
         }
+        return true
+    }
+
+    private fun startTest() {
+        if (running) return
+        if (!prepareRegion()) return
         baseline = null
         baseAt = SystemClock.uptimeMillis() + 1000
         detecting = true
@@ -281,9 +336,20 @@ class OverlayService : Service() {
             }
             val diff = sum.toFloat() / cur.size
             val hit = diff >= threshold
+            if (running) {
+                if (hit) {
+                    hitFrames++
+                    if (hitFrames >= needFrames && bubbleAt == 0L) {
+                        bubbleAt = now
+                    }
+                } else {
+                    hitFrames = 0
+                }
+            }
             if (now - lastUi > 120) {
                 lastUi = now
-                val t = "Fark " + "%.1f".format(diff) + " / " + threshold + (if (hit) "  ALGILANDI" else "")
+                val pre = if (running) "#" + casts + " " else ""
+                val t = pre + "Fark " + "%.1f".format(diff) + " / " + threshold + (if (hit) "  ALGILANDI" else "")
                 postStatus(t, hit)
             }
         } finally {
@@ -306,16 +372,18 @@ class OverlayService : Service() {
             Toast.makeText(this, "Önce erişilebilirliği aç", Toast.LENGTH_LONG).show()
             return
         }
-        if (!locked) setLocked(true)
+        if (detecting) stopTest()
+        if (!prepareRegion()) return
         running = true
-        step = 0
+        casts = 0
         startBtn.text = "Durdur"
-        handler.post(loop)
+        castCycle()
     }
 
     private fun stopBot() {
         running = false
-        handler.removeCallbacks(loop)
+        detecting = false
+        handler.removeCallbacksAndMessages(null)
         startBtn.text = "Başlat"
     }
 
