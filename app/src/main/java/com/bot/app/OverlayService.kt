@@ -79,10 +79,15 @@ class OverlayService : Service() {
                 return
             }
             var next = 1000L
-            when (step) {
-                0 -> { tapAt(m1); next = 1000L }
-                1 -> { tapAt(m2); next = 8000L }
-                2 -> { tapAt(m2); next = 3000L }
+            if (step == 0) {
+                tapAt(m1)
+                next = 1000L
+            } else if (step == 1) {
+                tapAt(m2)
+                next = 8000L
+            } else {
+                tapAt(m2)
+                next = 3000L
             }
             step = (step + 1) % 3
             handler.postDelayed(this, next)
@@ -93,137 +98,4 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        scanBox = addScanBox()
-        m1 = addMarker("1", Color.parseColor("#EEEDFE"), Color.parseColor("#534AB7"), 200, 900)
-        m2 = addMarker("2", Color.parseColor("#FAECE7"), Color.parseColor("#993C1D"), 500, 900)
-        addBar()
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (projection == null && intent != null) {
-            startAsForeground()
-            val code = intent.getIntExtra("code", 0)
-            val data = intent.getParcelableExtra<Intent>("data")
-            if (data != null) {
-                val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                val mp = mpm.getMediaProjection(code, data)
-                mp.registerCallback(object : MediaProjection.Callback() {
-                    override fun onStop() {
-                        if (!closing) handler.post { stopSelf() }
-                    }
-                }, handler)
-                projection = mp
-            }
-        }
-        return START_NOT_STICKY
-    }
-
-    private fun startAsForeground() {
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(
-            NotificationChannel("bot", "Bot", NotificationManager.IMPORTANCE_LOW)
-        )
-        val n = Notification.Builder(this, "bot")
-            .setContentTitle("Bot çalışıyor")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .build()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else {
-            startForeground(1, n)
-        }
-    }
-
-    override fun onDestroy() {
-        closing = true
-        running = false
-        detecting = false
-        handler.removeCallbacksAndMessages(null)
-        try { vd?.release() } catch (e: Exception) { }
-        try { reader?.close() } catch (e: Exception) { }
-        try { projection?.stop() } catch (e: Exception) { }
-        thread?.quitSafely()
-        for (v in views) {
-            try { wm.removeView(v) } catch (e: Exception) { }
-        }
-        views.clear()
-        super.onDestroy()
-    }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    // ---------- Yakalama ve algılama ----------
-
-    private fun ensureCapture(): Boolean {
-        val mp = projection ?: return false
-        val dm = DisplayMetrics()
-        wm.defaultDisplay.getRealMetrics(dm)
-        val w = dm.widthPixels / 2
-        val h = dm.heightPixels / 2
-        if (vd != null) return w == capW && h == capH
-        capW = w
-        capH = h
-        val t = HandlerThread("cap")
-        t.start()
-        thread = t
-        val rd = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
-        reader = rd
-        rd.setOnImageAvailableListener({ r -> onFrame(r) }, Handler(t.looper))
-        vd = mp.createVirtualDisplay(
-            "cap", capW, capH, dm.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            rd.surface, null, null
-        )
-        return true
-    }
-
-    private fun startTest() {
-        if (projection == null) {
-            status.text = "Ekran kaydı yok"
-            return
-        }
-        if (!ensureCapture()) {
-            status.text = "Ekran yönü değişti, katmanı kapatıp aç"
-            return
-        }
-        if (!locked) setLocked(true)
-        val loc = IntArray(2)
-        scanBox.getLocationOnScreen(loc)
-        rl = maxOf(0, loc[0] / 2)
-        rt = maxOf(0, loc[1] / 2)
-        rr = minOf(capW, (loc[0] + scanBox.width) / 2)
-        rb = minOf(capH, (loc[1] + scanBox.height) / 2)
-        if (rr - rl < 4 || rb - rt < 4) {
-            status.text = "Kutu ekran dışında"
-            return
-        }
-        baseline = null
-        baseAt = SystemClock.uptimeMillis() + 1000
-        detecting = true
-        testBtn.text = "Test dur"
-        status.text = "Referans alınıyor..."
-    }
-
-    private fun stopTest() {
-        detecting = false
-        baseline = null
-        testBtn.text = "Test"
-        status.setTextColor(Color.parseColor("#2C2C2A"))
-        status.text = "Hazır"
-    }
-
-    private fun sample(buf: ByteBuffer, ps: Int, rs: Int): IntArray {
-        val w = (rr - rl + 1) / 2
-        val h = (rb - rt + 1) / 2
-        val out = IntArray(w * h)
-        var i = 0
-        var y = rt
-        while (y < rb) {
-            var x = rl
-            while (x < rr) {
-                val off = y * rs + x * ps
-                val r = buf.get(off).toInt() and 0xFF
-                val g = buf.get(off + 1).toInt() and 0xFF
-                val b = buf.get(off + 2).toInt() and 0xFF
-                if (i
+        wm = getSystemService(WINDOW_
