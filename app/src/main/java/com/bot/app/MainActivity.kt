@@ -2,7 +2,9 @@ package com.bot.app
 
 import android.app.Activity
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -10,8 +12,16 @@ import android.widget.LinearLayout
 import android.widget.Toast
 
 class MainActivity : Activity() {
+
+    private val reqCapture = 1001
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+        }
+
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(48, 96, 48, 48)
@@ -35,10 +45,11 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         add("Katmanı aç") {
-            if (Settings.canDrawOverlays(this)) {
-                startService(Intent(this, OverlayService::class.java))
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Önce ekran üstünde göster izni ver", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(this, "Önce izni ver", Toast.LENGTH_SHORT).show()
+                val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
             }
         }
         add("Katmanı kapat") {
@@ -46,5 +57,19 @@ class MainActivity : Activity() {
         }
 
         setContentView(root)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqCapture) {
+            if (resultCode == RESULT_OK && data != null) {
+                val i = Intent(this, OverlayService::class.java)
+                i.putExtra("code", resultCode)
+                i.putExtra("data", data)
+                startForegroundService(i)
+            } else {
+                Toast.makeText(this, "Ekran kaydı izni verilmedi", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 }
