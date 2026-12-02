@@ -169,3 +169,342 @@ class OverlayService : Service() {
     private fun ensureCapture(): Boolean {
         val mp = projection ?: return false
         val dm = DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(dm)
+        val w = dm.widthPixels / 2
+        val h = dm.heightPixels / 2
+        if (vd != null) {
+            return (w == capW) && (h == capH)
+        }
+        capW = w
+        capH = h
+        val t = HandlerThread("cap")
+        t.start()
+        thread = t
+        val rd = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+        reader = rd
+        rd.setOnImageAvailableListener({ r -> onFrame(r) }, Handler(t.looper))
+        vd = mp.createVirtualDisplay(
+            "cap", capW, capH, dm.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            rd.surface, null, null
+        )
+        return true
+    }
+
+    private fun startTest() {
+        if (projection == null) {
+            status.text = "Ekran kaydı yok"
+            return
+        }
+        if (!ensureCapture()) {
+            status.text = "Ekran yönü değişti, katmanı kapatıp aç"
+            return
+        }
+        if (!locked) setLocked(true)
+        val loc = IntArray(2)
+        scanBox.getLocationOnScreen(loc)
+        rl = maxOf(0, loc[0] / 2)
+        rt = maxOf(0, loc[1] / 2)
+        rr = minOf(capW, (loc[0] + scanBox.width) / 2)
+        rb = minOf(capH, (loc[1] + scanBox.height) / 2)
+        val bw = rr - rl
+        val bh = rb - rt
+        if (bw <= 4 || bh <= 4) {
+            status.text = "Kutu ekran dışında"
+            return
+        }
+        baseline = null
+        baseAt = SystemClock.uptimeMillis() + 1000
+        detecting = true
+        testBtn.text = "Test dur"
+        status.text = "Referans alınıyor..."
+    }
+
+    private fun stopTest() {
+        detecting = false
+        baseline = null
+        testBtn.text = "Test"
+        status.setTextColor(Color.parseColor("#2C2C2A"))
+        status.text = "Hazır"
+    }
+
+    private fun sample(buf: ByteBuffer, ps: Int, rs: Int): IntArray {
+        val w = (rr - rl + 1) / 2
+        val h = (rb - rt + 1) / 2
+        val out = IntArray(w * h)
+        var i = 0
+        for (y in rt until rb step 2) {
+            for (x in rl until rr step 2) {
+                val off = y * rs + x * ps
+                val r = buf.get(off).toInt() and 0xFF
+                val g = buf.get(off + 1).toInt() and 0xFF
+                val b = buf.get(off + 2).toInt() and 0xFF
+                if (i in out.indices) {
+                    out[i] = (r + g + b) / 3
+                }
+                i++
+            }
+        }
+        return out
+    }
+
+    private fun postStatus(t: String, hit: Boolean) {
+        handler.post {
+            status.text = t
+            if (hit) {
+                status.setTextColor(Color.parseColor("#A32D2D"))
+            } else {
+                status.setTextColor(Color.parseColor("#2C2C2A"))
+            }
+        }
+    }
+
+    private fun onFrame(r: ImageReader) {
+        val img = r.acquireLatestImage() ?: return
+        try {
+            if (!detecting) return
+            val plane = img.planes[0]
+            val cur = sample(plane.buffer, plane.pixelStride, plane.rowStride)
+            val now = SystemClock.uptimeMillis()
+            val base = baseline
+            if (base == null) {
+                if (now >= baseAt) {
+                    baseline = cur
+                    postStatus("Referans alındı", false)
+                }
+                return
+            }
+            if (base.size != cur.size) return
+            var sum = 0L
+            for (i in cur.indices) {
+                sum += Math.abs(cur[i] - base[i])
+            }
+            val diff = sum.toFloat() / cur.size
+            val hit = diff >= threshold
+            if (now - lastUi > 120) {
+                lastUi = now
+                val t = "Fark " + "%.1f".format(diff) + " / " + threshold + (if (hit) "  ALGILANDI" else "")
+                postStatus(t, hit)
+            }
+        } finally {
+            img.close()
+        }
+    }
+
+    // ---------- Dokunma döngüsü (3. adım) ----------
+
+    private fun tapAt(v: View) {
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        val x = loc[0] + v.width / 2f + Random.nextInt(-5, 6)
+        val y = loc[1] + v.height / 2f + Random.nextInt(-5, 6)
+        BotAccessibilityService.instance?.tap(x, y)
+    }
+
+    private fun startBot() {
+        if (BotAccessibilityService.instance == null) {
+            Toast.makeText(this, "Önce erişilebilirliği aç", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!locked) setLocked(true)
+        running = true
+        step = 0
+        startBtn.text = "Durdur"
+        handler.post(loop)
+    }
+
+    private fun stopBot() {
+        running = false
+        handler.removeCallbacks(loop)
+        startBtn.text = "Başlat"
+    }
+
+    // ---------- Arayüz ----------
+
+    private fun params(w: Int, h: Int, x: Int, y: Int): WindowManager.LayoutParams {
+        val p = WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = x
+        p.y = y
+        p.alpha = 0.7f
+        return p
+    }
+
+    private fun makeDraggable(touch: View, target: View, p: WindowManager.LayoutParams) {
+        var sx = 0f
+        var sy = 0f
+        var ox = 0
+        var oy = 0
+        touch.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) {
+                sx = e.rawX
+                sy = e.rawY
+                ox = p.x
+                oy = p.y
+            } else if (e.action == MotionEvent.ACTION_MOVE) {
+                p.x = ox + (e.rawX - sx).toInt()
+                p.y = oy + (e.rawY - sy).toInt()
+                wm.updateViewLayout(target, p)
+            }
+            true
+        }
+    }
+
+    private fun addMarker(label: String, fill: Int, stroke: Int, x: Int, y: Int): View {
+        val size = dp(44)
+        val tv = TextView(this)
+        tv.text = label
+        tv.textSize = 16f
+        tv.gravity = Gravity.CENTER
+        tv.setTextColor(Color.BLACK)
+        val bg = GradientDrawable()
+        bg.shape = GradientDrawable.OVAL
+        bg.setColor(fill)
+        bg.setStroke(dp(2), stroke)
+        tv.background = bg
+        val p = params(size, size, x, y)
+        makeDraggable(tv, tv, p)
+        wm.addView(tv, p)
+        views.add(tv)
+        lockable.add(Pair(tv, p))
+        return tv
+    }
+
+    private fun addScanBox(): View {
+        val box = FrameLayout(this)
+        val bg = GradientDrawable()
+        bg.setColor(Color.TRANSPARENT)
+        bg.setStroke(dp(2), Color.parseColor("#0C447C"), dp(8).toFloat(), dp(4).toFloat())
+        box.background = bg
+        val p = params(dp(90), dp(70), 300, 400)
+
+        val handle = TextView(this)
+        handle.text = "+"
+        handle.gravity = Gravity.CENTER
+        handle.setTextColor(Color.WHITE)
+        handle.setBackgroundColor(Color.parseColor("#0C447C"))
+        box.addView(handle, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.BOTTOM or Gravity.END))
+
+        var sx = 0f
+        var sy = 0f
+        var ow = 0
+        var oh = 0
+        handle.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) {
+                sx = e.rawX
+                sy = e.rawY
+                ow = p.width
+                oh = p.height
+            } else if (e.action == MotionEvent.ACTION_MOVE) {
+                p.width = maxOf(dp(40), ow + (e.rawX - sx).toInt())
+                p.height = maxOf(dp(40), oh + (e.rawY - sy).toInt())
+                wm.updateViewLayout(box, p)
+            }
+            true
+        }
+
+        makeDraggable(box, box, p)
+        wm.addView(box, p)
+        views.add(box)
+        lockable.add(Pair(box, p))
+        return box
+    }
+
+    private fun setLocked(on: Boolean) {
+        locked = on
+        for (item in lockable) {
+            val v = item.first
+            val p = item.second
+            if (on) {
+                p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            wm.updateViewLayout(v, p)
+        }
+        lockBtn.text = if (on) "Kilidi aç" else "Kilitle"
+    }
+
+    private fun barButton(t: String): TextView {
+        val b = TextView(this)
+        b.text = t
+        b.textSize = 14f
+        b.setTextColor(Color.parseColor("#2C2C2A"))
+        b.setPadding(dp(10), dp(6), dp(10), dp(6))
+        return b
+    }
+
+    private fun addBar() {
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.VERTICAL
+        bar.setBackgroundColor(Color.parseColor("#F1EFE8"))
+        bar.setPadding(dp(6), dp(4), dp(6), dp(4))
+
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        row1.gravity = Gravity.CENTER_VERTICAL
+
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+        row2.gravity = Gravity.CENTER_VERTICAL
+
+        val grip = barButton("≡")
+        lockBtn = barButton("Kilitle")
+        startBtn = barButton("Başlat")
+        val close = barButton("Kapat")
+
+        testBtn = barButton("Test")
+        val minus = barButton("−")
+        thrText = barButton("Eşik " + threshold)
+        val plus = barButton("+")
+        status = barButton("Hazır")
+        status.textSize = 12f
+        status.minWidth = dp(150)
+
+        lockBtn.setOnClickListener {
+            if (running) stopBot()
+            if (detecting) stopTest()
+            setLocked(!locked)
+        }
+        startBtn.setOnClickListener {
+            if (running) stopBot() else startBot()
+        }
+        close.setOnClickListener { stopSelf() }
+
+        testBtn.setOnClickListener {
+            if (detecting) stopTest() else startTest()
+        }
+        minus.setOnClickListener {
+            threshold = maxOf(1, threshold - 2)
+            thrText.text = "Eşik " + threshold
+        }
+        plus.setOnClickListener {
+            threshold = minOf(100, threshold + 2)
+            thrText.text = "Eşik " + threshold
+        }
+
+        row1.addView(grip)
+        row1.addView(lockBtn)
+        row1.addView(startBtn)
+        row1.addView(close)
+
+        row2.addView(testBtn)
+        row2.addView(minus)
+        row2.addView(thrText)
+        row2.addView(plus)
+        row2.addView(status)
+
+        bar.addView(row1)
+        bar.addView(row2)
+
+        val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 100, 120)
+        makeDraggable(grip, bar, p)
+        wm.addView(bar, p)
+        views.add(bar)
+    }
+}
