@@ -82,6 +82,16 @@ class OverlayService : Service() {
     private var waitStart = 0L
     private var casts = 0
 
+    // ---- yem yenileme ----
+    private val rk = ArrayList<View>()
+    private val refreshMarkers = ArrayList<Pair<View, WindowManager.LayoutParams>>()
+    private var showRefresh = false
+    private var refreshing = false
+    private var autoRestock = false
+    private val buyCount = 30
+    private var baitLeft = 30
+    private lateinit var baitTxt: TextView
+
     private fun rnd(a: Long, b: Long): Long {
         return Random.nextLong(a, b + 1)
     }
@@ -98,12 +108,29 @@ class OverlayService : Service() {
             status.text = "Bitti: " + casts + " atış"
             return
         }
+        if (baitLeft <= 0) {
+            if (autoRestock) {
+                baitLeft = buyCount
+                baitTxt.text = baitLeft.toString()
+                refreshing = true
+                status.text = "Yem yenileniyor..."
+                runRestock {
+                    handler.postDelayed({ castCycle() }, 1000L)
+                }
+            } else {
+                stopBot()
+                status.text = "Yem bitti"
+            }
+            return
+        }
         tapAt(m1)
         handler.postDelayed({ throwLine() }, rnd(800L, 1400L))
     }
 
     private fun throwLine() {
         if (!running) return
+        if (baitLeft > 0) baitLeft--
+        baitTxt.text = baitLeft.toString()
         tapAt(m2)
         baseline = null
         bubbleAt = 0L
@@ -135,8 +162,8 @@ class OverlayService : Service() {
             }
             if (now - waitStart > timeoutMs) {
                 detecting = false
-                status.text = "Zaman aşımı, yeniden atılıyor"
-                handler.postDelayed({ throwLine() }, rnd(800L, 1400L))
+                status.text = "Zaman aşımı, yem takılıp yeniden atılıyor"
+                handler.postDelayed({ castCycle() }, rnd(800L, 1400L))
                 return
             }
             handler.postDelayed(this, 50L)
@@ -157,6 +184,21 @@ class OverlayService : Service() {
         scanBox = addScanBox()
         m1 = addMarker("1", Color.parseColor("#EEEDFE"), Color.parseColor("#534AB7"), 200, 900)
         m2 = addMarker("2", Color.parseColor("#FAECE7"), Color.parseColor("#993C1D"), 500, 900)
+        val labels = listOf("A", "B", "C", "D", "E", "F", "G")
+        for (i in labels.indices) {
+            val v = addMarker(
+                labels[i],
+                Color.parseColor("#EEEDFE"),
+                Color.parseColor("#534AB7"),
+                60 + (i % 4) * 150,
+                250 + (i / 4) * 160
+            )
+            rk.add(v)
+            refreshMarkers.add(lockable[lockable.size - 1])
+        }
+        for (item in refreshMarkers) {
+            applyState(item.first, item.second)
+        }
         addBar()
     }
 
@@ -352,7 +394,7 @@ class OverlayService : Service() {
             }
             if (now - lastUi > 120) {
                 lastUi = now
-                val pre = if (running) "#" + casts + " " else ""
+                val pre = if (running) "#" + casts + " Y" + baitLeft + " " else ""
                 val t = pre + "Fark " + "%.1f".format(diff) + " / " + threshold + (if (hit) "  ALGILANDI" else "")
                 postStatus(t, hit)
             }
@@ -377,7 +419,9 @@ class OverlayService : Service() {
             return
         }
         if (detecting) stopTest()
+        if (refreshing) return
         if (!prepareRegion()) return
+        hideRefresh()
         running = true
         casts = 0
         startBtn.text = "Durdur"
@@ -386,6 +430,7 @@ class OverlayService : Service() {
 
     private fun stopBot() {
         running = false
+        refreshing = false
         detecting = false
         handler.removeCallbacksAndMessages(null)
         startBtn.text = "Başlat"
@@ -487,19 +532,102 @@ class OverlayService : Service() {
         return box
     }
 
+    private fun isRefresh(v: View): Boolean {
+        for (r in refreshMarkers) {
+            if (r.first === v) return true
+        }
+        return false
+    }
+
+    private fun applyState(v: View, p: WindowManager.LayoutParams) {
+        val hidden = isRefresh(v) && !showRefresh
+        if (locked || hidden) {
+            p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        if (hidden) {
+            p.alpha = 0f
+        } else {
+            p.alpha = 0.7f
+        }
+        wm.updateViewLayout(v, p)
+    }
+
     private fun setLocked(on: Boolean) {
         locked = on
         for (item in lockable) {
-            val v = item.first
-            val p = item.second
-            if (on) {
-                p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            } else {
-                p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            }
-            wm.updateViewLayout(v, p)
+            applyState(item.first, item.second)
         }
         lockBtn.text = if (on) "Kilidi aç" else "Kilitle"
+    }
+
+    private fun toggleRefreshMarkers() {
+        if (running || refreshing) return
+        showRefresh = !showRefresh
+        if (showRefresh && locked) {
+            setLocked(false)
+        } else {
+            for (item in lockable) {
+                applyState(item.first, item.second)
+            }
+        }
+    }
+
+    private fun hideRefresh() {
+        if (showRefresh) {
+            showRefresh = false
+            for (item in lockable) {
+                applyState(item.first, item.second)
+            }
+        }
+    }
+
+    private fun runRestock(onDone: () -> Unit) {
+        val seq = ArrayList<View>()
+        seq.add(rk[0])
+        seq.add(rk[1])
+        seq.add(rk[2])
+        seq.add(rk[3])
+        seq.add(rk[4])
+        seq.add(m1)
+        seq.add(rk[5])
+        seq.add(rk[6])
+        restockStep(seq, 0, onDone)
+    }
+
+    private fun restockStep(seq: ArrayList<View>, i: Int, onDone: () -> Unit) {
+        if (!refreshing) return
+        if (i >= seq.size) {
+            refreshing = false
+            onDone()
+            return
+        }
+        tapAt(seq[i])
+        handler.postDelayed({ restockStep(seq, i + 1, onDone) }, rnd(1000L, 1500L))
+    }
+
+    private fun restockNow() {
+        if (running || refreshing) return
+        if (BotAccessibilityService.instance == null) {
+            Toast.makeText(this, "Önce erişilebilirliği aç", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!locked) setLocked(true)
+        hideRefresh()
+        refreshing = true
+        status.text = "Yem yenileniyor..."
+        runRestock {
+            baitLeft = buyCount
+            baitTxt.text = baitLeft.toString()
+            status.text = "Yenileme bitti"
+        }
+    }
+
+    private fun stopRestock() {
+        refreshing = false
+        handler.removeCallbacksAndMessages(null)
+        status.text = "Yenileme durduruldu"
     }
 
     private fun sec(ms: Long): String {
@@ -553,7 +681,13 @@ class OverlayService : Service() {
             setLocked(!locked)
         }
         startBtn.setOnClickListener {
-            if (running) stopBot() else startBot()
+            if (refreshing && !running) {
+                stopRestock()
+            } else if (running) {
+                stopBot()
+            } else {
+                startBot()
+            }
         }
         close.setOnClickListener { stopSelf() }
 
@@ -607,6 +741,36 @@ class OverlayService : Service() {
             saveWait()
         }
 
+        val row4 = LinearLayout(this)
+        row4.orientation = LinearLayout.HORIZONTAL
+        row4.gravity = Gravity.CENTER_VERTICAL
+
+        val baitLbl = barButton("Yem")
+        val baitMinus = barButton("−")
+        baitTxt = barButton(baitLeft.toString())
+        val baitPlus = barButton("+")
+        val restockBtn = barButton("Yenile")
+        val setupBtn = barButton("Yem ayarı")
+        val autoBtn = barButton("Oto: Kapalı")
+        for (tv in listOf(baitLbl, baitMinus, baitTxt, baitPlus, restockBtn, setupBtn, autoBtn)) {
+            tv.setPadding(dp(5), dp(6), dp(5), dp(6))
+        }
+
+        baitMinus.setOnClickListener {
+            if (baitLeft > 0) baitLeft--
+            baitTxt.text = baitLeft.toString()
+        }
+        baitPlus.setOnClickListener {
+            if (baitLeft < 99) baitLeft++
+            baitTxt.text = baitLeft.toString()
+        }
+        restockBtn.setOnClickListener { restockNow() }
+        setupBtn.setOnClickListener { toggleRefreshMarkers() }
+        autoBtn.setOnClickListener {
+            autoRestock = !autoRestock
+            autoBtn.text = if (autoRestock) "Oto: Açık" else "Oto: Kapalı"
+        }
+
         row1.addView(grip)
         row1.addView(lockBtn)
         row1.addView(startBtn)
@@ -630,7 +794,16 @@ class OverlayService : Service() {
 
         bar.addView(row1)
         bar.addView(row2)
+        row4.addView(baitLbl)
+        row4.addView(baitMinus)
+        row4.addView(baitTxt)
+        row4.addView(baitPlus)
+        row4.addView(restockBtn)
+        row4.addView(setupBtn)
+        row4.addView(autoBtn)
+
         bar.addView(row3)
+        bar.addView(row4)
 
         val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 100, 120)
         makeDraggable(grip, bar, p)
